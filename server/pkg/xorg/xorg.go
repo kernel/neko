@@ -68,6 +68,7 @@ func DisplayClose() {
 	mu.Lock()
 	defer mu.Unlock()
 
+	resetKeys()
 	C.XDisplayClose()
 }
 
@@ -124,7 +125,7 @@ func KeyDown(code uint32) error {
 	}
 
 	if C.XKey(C.KeySym(code), C.int(1)) == 0 {
-		return fmt.Errorf("no keycode available for keysym %#x", code)
+		return fmt.Errorf("could not press keysym %#x", code)
 	}
 	debounce_key[code] = time.Now()
 	return nil
@@ -161,7 +162,10 @@ func KeyUp(code uint32) error {
 func ResetKeys() {
 	mu.Lock()
 	defer mu.Unlock()
+	resetKeys()
+}
 
+func resetKeys() {
 	for code := range debounce_button {
 		C.XButton(C.uint(code), C.int(0))
 		delete(debounce_button, code)
