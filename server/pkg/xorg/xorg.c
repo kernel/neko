@@ -1,4 +1,5 @@
 #include "xorg.h"
+#include <unistd.h>
 
 static Display *DISPLAY = NULL;
 
@@ -9,10 +10,6 @@ Display *getXDisplay(void) {
 int XDisplayOpen(char *name) {
   DISPLAY = XOpenDisplay(name);
   return DISPLAY == NULL;
-}
-
-void XDisplayClose(void) {
-  XCloseDisplay(DISPLAY);
 }
 
 void XMove(int x, int y) {
@@ -72,15 +69,16 @@ void XButton(unsigned int button, int down) {
 static xkeyentry_t *xKeysHead = NULL;
 
 // add keycode->keysym mapping to list
-void XKeyEntryAdd(KeySym keysym, KeyCode keycode) {
+int XKeyEntryAdd(KeySym keysym, KeyCode keycode) {
   xkeyentry_t *entry = (xkeyentry_t *) malloc(sizeof(xkeyentry_t));
   if (entry == NULL)
-    return;
+    return 0;
 
   entry->keysym = keysym;
   entry->keycode = keycode;
   entry->next = xKeysHead;
   xKeysHead = entry;
+  return 1;
 }
 
 // get keycode for keysym from list
@@ -149,84 +147,95 @@ KeyCode XkbKeysymToKeycode(Display* dpy, KeySym keysym) {
   return keycode;
 }
 
-// From https://github.com/TigerVNC/tigervnc/blob/a434ef3377943e89165ac13c537cd0f28be97f84/unix/x0vncserver/XDesktop.cxx#L401-L453
-KeyCode XkbAddKeyKeysym(Display* dpy, KeySym keysym) {
-  int types[1];
-  unsigned int key;
-  XkbDescPtr xkb;
-  XkbMapChangesRec changes;
-  KeySym *syms;
-  KeySym upper, lower;
+// These XKB codes have no assigned physical key in Chromium's Linux
+// dom_code_data.inc. An empty XKB mapping alone is not sufficient: e.g.
+// Chromium interprets code 181 as BrowserRefresh regardless of its keysym.
+static const KeyCode scratchCodes[] = {255, 254, 253, 251, 250, 249, 248, 247,
+                                       246, 245, 244, 230, 222, 219, 184, 183};
+#define SCRATCH_COUNT (sizeof(scratchCodes) / sizeof(scratchCodes[0]))
+static KeySym scratchSymbols[SCRATCH_COUNT];
+static size_t nextScratch;
 
-  xkb = XkbGetMap(dpy, XkbAllComponentsMask, XkbUseCoreKbd);
-
-  if (!xkb)
-    return 0;
-
-  for (key = xkb->max_key_code; key >= xkb->min_key_code; key--) {
-    if (XkbKeyNumGroups(xkb, key) == 0)
-      break;
-  }
-
-  // no free keycodes
-  if (key < xkb->min_key_code)
-    return 0;
-
-  // assign empty structure
-  changes = *(XkbMapChangesRec *) malloc(sizeof(XkbMapChangesRec));
-  for (int i = 0; i < sizeof(changes); i++) ((char *) &changes)[i] = 0;
-
-  XConvertCase(keysym, &lower, &upper);
-
-  if (upper == lower)
-    types[XkbGroup1Index] = XkbOneLevelIndex;
-  else
-    types[XkbGroup1Index] = XkbAlphabeticIndex;
-
-  XkbChangeTypesOfKey(xkb, key, 1, XkbGroup1Mask, types, &changes);
-
-  syms = XkbKeySymsPtr(xkb,key);
-  if (upper == lower)
-    syms[0] = keysym;
-  else {
-    syms[0] = lower;
-    syms[1] = upper;
-  }
-
-  changes.changed |= XkbKeySymsMask;
-  changes.first_key_sym = key;
-  changes.num_key_syms = 1;
-
-  if (XkbChangeMap(dpy, xkb, &changes)) {
-    return key;
-  }
-
-  return 0;
+static int ownsMapping(XkbDescPtr xkb, KeyCode code, KeySym symbol) {
+  if (!symbol || XkbKeyNumGroups(xkb, code) != 1 || xkb->map->modmap[code]) return 0;
+  KeySym lower, upper;
+  XConvertCase(symbol, &lower, &upper);
+  KeySym *syms = XkbKeySymsPtr(xkb, code);
+  return XkbKeyNumSyms(xkb, code) == (upper == lower ? 1 : 2) &&
+         syms[0] == lower && (upper == lower || syms[1] == upper);
 }
 
-void XKey(KeySym keysym, int down) {
-  if (keysym == 0)
-    return;
+void XDisplayClose(void) {
+  XkbDescPtr xkb = XkbGetMap(DISPLAY, XkbAllClientInfoMask, XkbUseCoreKbd);
+  if (xkb) {
+    for (size_t i = 0; i < SCRATCH_COUNT; i++) {
+      KeyCode code = scratchCodes[i];
+      if (code < xkb->min_key_code || code > xkb->max_key_code ||
+          !ownsMapping(xkb, code, scratchSymbols[i])) continue;
+      KeySym empty = NoSymbol;
+      XChangeKeyboardMapping(DISPLAY, code, 1, &empty, 1);
+    }
+    XkbFreeKeyboard(xkb, XkbAllComponentsMask, True);
+  }
+  memset(scratchSymbols, 0, sizeof(scratchSymbols));
+  nextScratch = 0;
+  XCloseDisplay(DISPLAY);
+}
 
+static KeyCode mapScratchKey(Display *dpy, KeySym keysym) {
+  XkbDescPtr xkb = XkbGetMap(dpy, XkbAllClientInfoMask, XkbUseCoreKbd);
+  if (!xkb) return 0;
+
+  char pressed[32];
+  XQueryKeymap(dpy, pressed);
+  KeyCode mapped = 0;
+  for (size_t i = 0; i < SCRATCH_COUNT; i++) {
+    size_t slot = (nextScratch + i) % SCRATCH_COUNT;
+    KeyCode code = scratchCodes[slot];
+    if (code < xkb->min_key_code || code > xkb->max_key_code ||
+        (pressed[code / 8] & (1 << (code % 8))) || xkb->map->modmap[code]) continue;
+    if (XkbKeyNumGroups(xkb, code) && !ownsMapping(xkb, code, scratchSymbols[slot])) continue;
+
+    KeySym lower, upper;
+    XConvertCase(keysym, &lower, &upper);
+    int type = lower == upper ? XkbOneLevelIndex : XkbAlphabeticIndex;
+    XkbMapChangesRec changes = {0};
+    if (XkbChangeTypesOfKey(xkb, code, 1, XkbGroup1Mask, &type, &changes) != Success) break;
+    KeySym *syms = XkbKeySymsPtr(xkb, code);
+    syms[0] = lower;
+    if (lower != upper) syms[1] = upper;
+    changes.changed |= XkbKeySymsMask;
+    changes.first_key_sym = code;
+    changes.num_key_syms = 1;
+    if (XkbChangeMap(dpy, xkb, &changes)) {
+      scratchSymbols[slot] = keysym;
+      nextScratch = (slot + 1) % SCRATCH_COUNT;
+      mapped = code;
+      // XSync waits for the server, not for clients to refresh their keymap.
+      XSync(dpy, False);
+      usleep(20000);
+    }
+    break;
+  }
+  XkbFreeKeyboard(xkb, XkbAllComponentsMask, True);
+  return mapped;
+}
+
+int XKey(KeySym keysym, int down) {
+  if (!keysym) return 0;
   Display *display = getXDisplay();
-  KeyCode keycode = 0;
-
-  if (!down)
-    keycode = XKeyEntryGet(keysym);
-
-  // Try to get keysyms from existing keycodes
-  if (keycode == 0)
-    keycode = XkbKeysymToKeycode(display, keysym);
-
-  // Map non-existing keysyms to new keycodes
-  if (keycode == 0)
-    keycode = XkbAddKeyKeysym(display, keysym);
-
-  if (down)
-    XKeyEntryAdd(keysym, keycode);
-
-  XTestFakeKeyEvent(display, keycode, down, CurrentTime);
-  XSync(display, 0);
+  KeyCode code;
+  if (down) {
+    code = XkbKeysymToKeycode(display, keysym);
+    if (!code) code = mapScratchKey(display, keysym);
+    if (!code || !XKeyEntryAdd(keysym, code)) return 0;
+  } else {
+    code = XKeyEntryGet(keysym);
+    if (!code) return 0;
+  }
+  XTestFakeKeyEvent(display, code, down, CurrentTime);
+  XSync(display, False);
+  return 1;
 }
 
 Status XSetScreenConfiguration(int width, int height, short rate) {

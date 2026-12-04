@@ -123,9 +123,10 @@ func KeyDown(code uint32) error {
 		return fmt.Errorf("debounced key %v", code)
 	}
 
+	if C.XKey(C.KeySym(code), C.int(1)) == 0 {
+		return fmt.Errorf("no keycode available for keysym %#x", code)
+	}
 	debounce_key[code] = time.Now()
-
-	C.XKey(C.KeySym(code), C.int(1))
 	return nil
 }
 
