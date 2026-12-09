@@ -1,12 +1,15 @@
 package handler
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/m1k1o/neko/server/internal/config"
 	"github.com/m1k1o/neko/server/internal/session"
 	"github.com/m1k1o/neko/server/pkg/types"
+	"github.com/m1k1o/neko/server/pkg/types/event"
 	"github.com/m1k1o/neko/server/pkg/types/message"
 )
 
@@ -14,13 +17,14 @@ import (
 // does not expect are left to the embedded nil interface and panic if called.
 type recordingDesktop struct {
 	types.DesktopManager
-	calls []string
+	calls  []string
+	keyErr error
 }
 
 func (d *recordingDesktop) Move(x, y int) { d.calls = append(d.calls, "Move") }
 func (d *recordingDesktop) KeyPress(codes ...uint32) error {
 	d.calls = append(d.calls, "KeyPress")
-	return nil
+	return d.keyErr
 }
 func (d *recordingDesktop) ResetKeys() { d.calls = append(d.calls, "ResetKeys") }
 func (d *recordingDesktop) SetKeyboardMap(types.KeyboardMap) error {
@@ -143,5 +147,32 @@ func TestControlRequestSetsHostForHostProfile(t *testing.T) {
 	}
 	if err := h.controlRequest(sess); !errors.Is(err, ErrIsAlreadyTheHost) {
 		t.Errorf("second request err = %v, want %v", err, ErrIsAlreadyTheHost)
+	}
+}
+
+type noticePeer struct {
+	types.WebSocketPeer
+	events chan string
+}
+
+func (p *noticePeer) Send(evt string, _ any) { p.events <- evt }
+
+func TestRejectedControlKeyPress(t *testing.T) {
+	h, desktop, sess := newTestHandler(t, hostProfile)
+	sess.SetAsHost()
+	peer := &noticePeer{events: make(chan string, 1)}
+	sess.ConnectWebSocketPeer(peer)
+	desktop.keyErr = types.ErrKeyNotSent
+	msg := types.WebSocketMessage{Event: event.CONTROL_KEYPRESS, Payload: json.RawMessage(`{"keysym":97}`)}
+	if !h.Message(sess, msg) {
+		t.Fatal("unhandled key press")
+	}
+	select {
+	case evt := <-peer.events:
+		if evt != event.CONTROL_KEY_REJECTED {
+			t.Fatalf("unexpected event %q", evt)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing key rejection")
 	}
 }

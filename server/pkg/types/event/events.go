@@ -45,9 +45,10 @@ const (
 	CONTROL_BUTTONDOWN  = "control/buttondown"
 	CONTROL_BUTTONUP    = "control/buttonup"
 	// keyboard
-	CONTROL_KEYPRESS = "control/keypress"
-	CONTROL_KEYDOWN  = "control/keydown"
-	CONTROL_KEYUP    = "control/keyup"
+	CONTROL_KEY_REJECTED = "control/key_rejected"
+	CONTROL_KEYPRESS     = "control/keypress"
+	CONTROL_KEYDOWN      = "control/keydown"
+	CONTROL_KEYUP        = "control/keyup"
 	// touch
 	CONTROL_TOUCHBEGIN  = "control/touchbegin"
 	CONTROL_TOUCHUPDATE = "control/touchupdate"

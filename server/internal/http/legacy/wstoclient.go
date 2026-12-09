@@ -513,6 +513,13 @@ func (s *session) wsToClient(msg []byte) error {
 		})
 
 	// Control Events
+	case event.CONTROL_KEY_REJECTED:
+		return s.toClient(&oldMessage.SystemMessage{
+			Event:   oldEvent.SYSTEM_ERROR,
+			Title:   "Keyboard input incomplete",
+			Message: "Some keyboard input was not sent. Check the remote field before retyping.",
+		})
+
 	case event.CLIPBOARD_UPDATED:
 		request := &message.ClipboardData{}
 		err := json.Unmarshal(data.Payload, request)

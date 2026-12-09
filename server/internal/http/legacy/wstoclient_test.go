@@ -11,6 +11,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	oldEvent "github.com/m1k1o/neko/server/internal/http/legacy/event"
+	oldMessage "github.com/m1k1o/neko/server/internal/http/legacy/message"
 	"github.com/m1k1o/neko/server/pkg/types"
 	"github.com/m1k1o/neko/server/pkg/types/event"
 )
@@ -61,5 +62,24 @@ func TestWsToClientForwardsSignalClose(t *testing.T) {
 	}
 	if got["event"] != oldEvent.SIGNAL_CLOSE {
 		t.Fatalf("client got event %v, want %q", got["event"], oldEvent.SIGNAL_CLOSE)
+	}
+}
+
+func TestWsToClientShowsRejectedKey(t *testing.T) {
+	s, client := clientPair(t)
+	msg, err := json.Marshal(types.WebSocketMessage{Event: event.CONTROL_KEY_REJECTED})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.wsToClient(msg); err != nil {
+		t.Fatal(err)
+	}
+	client.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var got oldMessage.SystemMessage
+	if err := client.ReadJSON(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Event != oldEvent.SYSTEM_ERROR || got.Title == "" || got.Message == "" {
+		t.Fatalf("expected a visible nonfatal error, got %+v", got)
 	}
 }

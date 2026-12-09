@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/rs/zerolog"
@@ -13,6 +14,8 @@ import (
 	"github.com/m1k1o/neko/server/pkg/types/message"
 	"github.com/m1k1o/neko/server/pkg/utils"
 )
+
+const writeTimeout = 10 * time.Second
 
 type WebSocketPeerCtx struct {
 	mu         sync.Mutex
@@ -37,6 +40,7 @@ func (peer *WebSocketPeerCtx) Send(event string, payload any) {
 		return
 	}
 
+	peer.connection.SetWriteDeadline(time.Now().Add(writeTimeout))
 	err = peer.connection.WriteJSON(types.WebSocketMessage{
 		Event:   event,
 		Payload: raw,
@@ -68,6 +72,7 @@ func (peer *WebSocketPeerCtx) Ping() error {
 	peer.mu.Lock()
 	defer peer.mu.Unlock()
 
+	peer.connection.SetWriteDeadline(time.Now().Add(writeTimeout))
 	// application level heartbeat
 	if err := peer.connection.WriteJSON(types.WebSocketMessage{
 		Event: event.SYSTEM_HEARTBEAT,

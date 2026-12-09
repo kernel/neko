@@ -1,9 +1,13 @@
 package types
 
 import (
+	"errors"
 	"fmt"
 	"image"
 )
+
+// ErrKeyNotSent means the desktop rejected a press before injecting it.
+var ErrKeyNotSent = errors.New("key press not sent")
 
 type CursorImage struct {
 	Width  uint16

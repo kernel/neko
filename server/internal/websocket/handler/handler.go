@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"errors"
+
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 
@@ -198,6 +200,9 @@ func (h *MessageHandlerCtx) Message(session types.Session, data types.WebSocketM
 	}
 
 	if err != nil {
+		if errors.Is(err, types.ErrKeyNotSent) {
+			session.NotifyKeyRejected()
+		}
 		h.logger.Warn().Err(err).
 			Str("event", data.Event).
 			Str("session_id", session.ID()).

@@ -4,10 +4,12 @@ package xorg
 #cgo LDFLAGS: -lX11 -lXrandr -lXtst -lXfixes -lxcvt
 
 #include "xorg.h"
+#include "scratch.h"
 */
 import "C"
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -68,6 +70,7 @@ func DisplayClose() {
 	mu.Lock()
 	defer mu.Unlock()
 
+	resetKeys()
 	C.XDisplayClose()
 }
 
@@ -120,12 +123,13 @@ func KeyDown(code uint32) error {
 	defer mu.Unlock()
 
 	if _, ok := debounce_key[code]; ok {
-		return fmt.Errorf("debounced key %v", code)
+		return errors.New("key already down")
 	}
 
+	if C.XKey(C.KeySym(code), C.int(1)) == 0 {
+		return fmt.Errorf("%w: %s", types.ErrKeyNotSent, C.GoString(C.scratchRejection))
+	}
 	debounce_key[code] = time.Now()
-
-	C.XKey(C.KeySym(code), C.int(1))
 	return nil
 }
 
@@ -148,7 +152,7 @@ func KeyUp(code uint32) error {
 	defer mu.Unlock()
 
 	if _, ok := debounce_key[code]; !ok {
-		return fmt.Errorf("debounced key %v", code)
+		return errors.New("key was not down")
 	}
 
 	delete(debounce_key, code)
@@ -160,7 +164,10 @@ func KeyUp(code uint32) error {
 func ResetKeys() {
 	mu.Lock()
 	defer mu.Unlock()
+	resetKeys()
+}
 
+func resetKeys() {
 	for code := range debounce_button {
 		C.XButton(C.uint(code), C.int(0))
 		delete(debounce_button, code)
