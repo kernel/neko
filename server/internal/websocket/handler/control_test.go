@@ -26,6 +26,10 @@ func (d *recordingDesktop) KeyPress(codes ...uint32) error {
 	d.calls = append(d.calls, "KeyPress")
 	return d.keyErr
 }
+func (d *recordingDesktop) KeyDown(code uint32) error {
+	d.calls = append(d.calls, "KeyDown")
+	return d.keyErr
+}
 func (d *recordingDesktop) ResetKeys() { d.calls = append(d.calls, "ResetKeys") }
 func (d *recordingDesktop) SetKeyboardMap(types.KeyboardMap) error {
 	d.calls = append(d.calls, "SetKeyboardMap")
@@ -157,22 +161,26 @@ type noticePeer struct {
 
 func (p *noticePeer) Send(evt string, _ any) { p.events <- evt }
 
-func TestRejectedControlKeyPress(t *testing.T) {
-	h, desktop, sess := newTestHandler(t, hostProfile)
-	sess.SetAsHost()
-	peer := &noticePeer{events: make(chan string, 1)}
-	sess.ConnectWebSocketPeer(peer)
-	desktop.keyErr = types.ErrKeyNotSent
-	msg := types.WebSocketMessage{Event: event.CONTROL_KEYPRESS, Payload: json.RawMessage(`{"keysym":97}`)}
-	if !h.Message(sess, msg) {
-		t.Fatal("unhandled key press")
-	}
-	select {
-	case evt := <-peer.events:
-		if evt != event.CONTROL_KEY_REJECTED {
-			t.Fatalf("unexpected event %q", evt)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("missing key rejection")
+func TestRejectedControlKey(t *testing.T) {
+	for _, evt := range []string{event.CONTROL_KEYPRESS, event.CONTROL_KEYDOWN} {
+		t.Run(evt, func(t *testing.T) {
+			h, desktop, sess := newTestHandler(t, hostProfile)
+			sess.SetAsHost()
+			peer := &noticePeer{events: make(chan string, 1)}
+			sess.ConnectWebSocketPeer(peer)
+			desktop.keyErr = types.ErrKeyNotSent
+			msg := types.WebSocketMessage{Event: evt, Payload: json.RawMessage(`{"keysym":97}`)}
+			if !h.Message(sess, msg) {
+				t.Fatal("unhandled key event")
+			}
+			select {
+			case evt := <-peer.events:
+				if evt != event.CONTROL_KEY_REJECTED {
+					t.Fatalf("unexpected event %q", evt)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("missing key rejection")
+			}
+		})
 	}
 }

@@ -23,26 +23,24 @@ static int deliveryRace(Display *dpy) {
   XSync(other, False);
   scratchOpen(dpy);
   const KeySym sym = 0x0100ac00;
-  Window focus;
-  KeyCode code = scratchResolve(dpy, sym, 0, &focus);
-  if (!code || focus != a) return 2;
+  ScratchKey key;
+  if (scratchResolve(dpy, sym, 0, &key) != KEY_OK || !key.leased || key.focus != a) return 2;
+  KeyCode code = key.code;
   XSetInputFocus(other, b, RevertToPointerRoot, CurrentTime);
   XSync(other, False);
-  if (scratchKeyEvent(dpy, sym, code, True, focus)) return 3;
+  if (scratchPress(dpy, sym, &key) != KEY_FOCUS_CHANGED) return 3;
 
-  Window ignored;
-  if (scratchResolve(dpy, sym, code, &focus) != code || focus != b) return 4;
+  if (scratchResolve(dpy, sym, code, &key) != KEY_OK || key.code != code || key.focus != b) return 4;
   KeySym replacement = XK_F13;
   XChangeKeyboardMapping(other, code, 1, &replacement, 1);
   XSync(other, False);
-  if (scratchKeyEvent(dpy, sym, code, True, focus)) return 5;
+  if (scratchPress(dpy, sym, &key) != KEY_MAP_CHANGED) return 5;
   // The layout lookup still has the old code, but the lease no longer owns it.
-  KeyCode stale = scratchResolve(dpy, sym, code, &ignored);
-  if (stale && scratchKeyEvent(dpy, sym, stale, True, ignored)) return 6;
+  if (scratchResolve(dpy, sym, code, &key) == KEY_OK && scratchPress(dpy, sym, &key) == KEY_OK) return 6;
   // The new, legitimate layout symbol on the same code must still work.
-  if (scratchResolve(dpy, replacement, code, &focus) != code || focus != None ||
-      !scratchKeyEvent(dpy, replacement, code, True, focus) ||
-      !scratchKeyEvent(dpy, replacement, code, False, None)) return 7;
+  if (scratchResolve(dpy, replacement, code, &key) != KEY_OK || key.code != code || key.leased ||
+      scratchPress(dpy, replacement, &key) != KEY_OK ||
+      !scratchRelease(dpy, replacement, code)) return 7;
 
   replacement = NoSymbol;
   XChangeKeyboardMapping(other, code, 1, &replacement, 1);

@@ -1,5 +1,4 @@
 #include "xorg.h"
-#include "scratch.h"
 
 static Display *DISPLAY = NULL;
 
@@ -68,48 +67,6 @@ void XButton(unsigned int button, int down) {
   XSync(display, 0);
 }
 
-static xkeyentry_t *xKeysHead = NULL;
-
-// add keycode->keysym mapping to list
-int XKeyEntryAdd(KeySym keysym, KeyCode keycode) {
-  xkeyentry_t *entry = (xkeyentry_t *) malloc(sizeof(xkeyentry_t));
-  if (entry == NULL)
-    return 0;
-
-  entry->keysym = keysym;
-  entry->keycode = keycode;
-  entry->next = xKeysHead;
-  xKeysHead = entry;
-  return 1;
-}
-
-// get keycode for keysym from list
-KeyCode XKeyEntryGet(KeySym keysym) {
-  xkeyentry_t *prev = NULL;
-  xkeyentry_t *curr = xKeysHead;
-
-  KeyCode keycode = 0;
-  while (curr != NULL) {
-    if (curr->keysym == keysym) {
-      keycode = curr->keycode;
-
-      if (prev == NULL) {
-        xKeysHead = curr->next;
-      } else {
-        prev->next = curr->next;
-      }
-
-      free(curr);
-      return keycode;
-    }
-
-    prev = curr;
-    curr = curr->next;
-  }
-
-  return 0;
-}
-
 // From https://github.com/TigerVNC/tigervnc/blob/0946e298075f8f7b6d63e552297a787c5f84d27c/unix/x0vncserver/XDesktop.cxx#L343-L379
 KeyCode XkbKeysymToKeycode(Display* dpy, KeySym keysym) {
   XkbDescPtr xkb;
@@ -165,26 +122,26 @@ void XDisplayClose(void) {
   DISPLAY = NULL;
 }
 
-int XKey(KeySym keysym, int down) {
-  scratchRejection = "request failed";
-  if (!keysym) return 0;
+// Stores the keycode pressed. XKeyUp needs it back: by the release the symbol
+// may translate to a different keycode.
+KeyResult XKeyDown(KeySym keysym, KeyCode *code) {
+  if (!keysym) return KEY_REQUEST_FAILED;
   Display *display = getXDisplay();
-  KeyCode code;
-  Window expectedFocus = None;
-  if (down) {
-    code = XkbKeysymToKeycode(display, keysym);
-    code = scratchResolve(display, keysym, code, &expectedFocus);
-    if (!code || !XKeyEntryAdd(keysym, code)) return 0;
-  } else {
-    code = XKeyEntryGet(keysym);
-    if (!code) return 0;
-  }
-  Bool sent = scratchKeyEvent(display, keysym, code, down, expectedFocus);
-  if (!sent && down) XKeyEntryGet(keysym);
+  ScratchKey key;
+  KeyResult result = scratchResolve(display, keysym, XkbKeysymToKeycode(display, keysym), &key);
+  if (result != KEY_OK) return result;
+  result = scratchPress(display, keysym, &key);
+  XSync(display, True); // discards events, as in XKeyUp
+  *code = key.code;
+  return result;
+}
+
+void XKeyUp(KeySym keysym, KeyCode code) {
+  Display *display = getXDisplay();
+  scratchRelease(display, keysym, code);
   // Releasing a scratch key sends this connection a SelectionClear. Nothing
   // reads events here outside a ping, so discard them rather than queue them.
   XSync(display, True);
-  return sent;
 }
 
 Status XSetScreenConfiguration(int width, int height, short rate) {

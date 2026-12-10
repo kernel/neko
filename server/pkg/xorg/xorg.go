@@ -4,7 +4,6 @@ package xorg
 #cgo LDFLAGS: -lX11 -lXrandr -lXtst -lXfixes -lxcvt
 
 #include "xorg.h"
-#include "scratch.h"
 */
 import "C"
 
@@ -45,8 +44,27 @@ type ScreenConfiguration struct {
 var ScreenConfigurations = make(map[int]ScreenConfiguration)
 
 var debounce_button = make(map[uint32]time.Time)
-var debounce_key = make(map[uint32]time.Time)
+var debounce_key = make(map[uint32]keyPress)
 var mu = sync.Mutex{}
+
+// A held key and the keycode its press went out on, which the release reuses.
+type keyPress struct {
+	code C.KeyCode
+	at   time.Time
+}
+
+// Fixed text, so a rejected press is logged without the keysym.
+var keyRejections = map[C.KeyResult]string{
+	C.KEY_REQUEST_FAILED: "request failed",
+	C.KEY_NO_FOCUS:       "no focus window",
+	C.KEY_PING_TIMEOUT:   "focused client did not answer ping",
+	C.KEY_PING_COOLDOWN:  "focused client timed out on an earlier key",
+	C.KEY_NO_FREE_CODE:   "no free scratch keycode",
+	C.KEY_REMAP_FAILED:   "scratch keycode remap failed",
+	C.KEY_FOCUS_CHANGED:  "focus changed before delivery",
+	C.KEY_MAP_CHANGED:    "keyboard map changed before delivery",
+	C.KEY_ALREADY_DOWN:   "scratch keycode already down",
+}
 
 func GetScreenConfigurations() {
 	mu.Lock()
@@ -126,10 +144,11 @@ func KeyDown(code uint32) error {
 		return errors.New("key already down")
 	}
 
-	if C.XKey(C.KeySym(code), C.int(1)) == 0 {
-		return fmt.Errorf("%w: %s", types.ErrKeyNotSent, C.GoString(C.scratchRejection))
+	var keycode C.KeyCode
+	if result := C.XKeyDown(C.KeySym(code), &keycode); result != C.KEY_OK {
+		return fmt.Errorf("%w: %s", types.ErrKeyNotSent, keyRejections[result])
 	}
-	debounce_key[code] = time.Now()
+	debounce_key[code] = keyPress{keycode, time.Now()}
 	return nil
 }
 
@@ -151,13 +170,14 @@ func KeyUp(code uint32) error {
 	mu.Lock()
 	defer mu.Unlock()
 
-	if _, ok := debounce_key[code]; !ok {
+	press, ok := debounce_key[code]
+	if !ok {
 		return errors.New("key was not down")
 	}
 
 	delete(debounce_key, code)
 
-	C.XKey(C.KeySym(code), C.int(0))
+	C.XKeyUp(C.KeySym(code), press.code)
 	return nil
 }
 
@@ -173,8 +193,8 @@ func resetKeys() {
 		delete(debounce_button, code)
 	}
 
-	for code := range debounce_key {
-		C.XKey(C.KeySym(code), C.int(0))
+	for code, press := range debounce_key {
+		C.XKeyUp(C.KeySym(code), press.code)
 		delete(debounce_key, code)
 	}
 }
@@ -193,12 +213,12 @@ func CheckKeys(duration time.Duration) {
 		delete(debounce_button, code)
 	}
 
-	for code, start := range debounce_key {
-		if t.Sub(start) < duration {
+	for code, press := range debounce_key {
+		if t.Sub(press.at) < duration {
 			continue
 		}
 
-		C.XKey(C.KeySym(code), C.int(0))
+		C.XKeyUp(C.KeySym(code), press.code)
 		delete(debounce_key, code)
 	}
 }

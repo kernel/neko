@@ -21,7 +21,6 @@ static const KeyCode codes[] = {255, 254, 253, 251, 250, 249, 248, 247,
                                178, 168, 154, 149, 120};
 #define NSLOTS (sizeof(codes) / sizeof(codes[0]))
 static size_t nextSlot;
-const char *scratchRejection = "";
 static Atom ownership, protocols, ping;
 // The property records the keysym before keydown and is cleared after keyup.
 // X clears the selection owner on disconnect but keeps the root property,
@@ -124,9 +123,8 @@ void scratchOpen(Display *dpy) {
 }
 
 // Read/check/write together: another X client may change the layout.
-static KeyCode mapKey(Display *dpy, KeySym symbol) {
-  KeyCode mapped = 0;
-  Bool tried = False;
+static KeyResult mapKey(Display *dpy, KeySym symbol, KeyCode *mapped) {
+  KeyResult result = KEY_REQUEST_FAILED;
   XGrabServer(dpy);
   readLeases(dpy);
   XkbDescPtr xkb = XkbGetMap(dpy, XkbAllMapComponentsMask, XkbUseCoreKbd);
@@ -134,6 +132,7 @@ static KeyCode mapKey(Display *dpy, KeySym symbol) {
     if (xkb->map) {
       char pressed[32];
       XQueryKeymap(dpy, pressed);
+      result = KEY_NO_FREE_CODE;
       for (size_t i = 0; i < NSLOTS; i++) {
         size_t slot = (nextSlot + i) % NSLOTS;
         KeyCode code = codes[slot];
@@ -144,7 +143,7 @@ static KeyCode mapKey(Display *dpy, KeySym symbol) {
         KeySym previous = occupied ? XkbKeySym(xkb, code, 0) : NoSymbol;
         // Also on failure, so the next press does not start with this slot again.
         nextSlot = (slot + 1) % NSLOTS;
-        tried = True;
+        result = KEY_REMAP_FAILED;
         // The caller supplies the symbol after modifiers. Use ALPHABETIC with
         // identical levels so both ShiftMask and LockMask are consumed and
         // Xlib and xkbcommon clients do not case-fold lowercase symbols when
@@ -170,7 +169,8 @@ static KeyCode mapKey(Display *dpy, KeySym symbol) {
           if (owns(installed, slot) && XkbKeySym(installed, code, 0) == symbol) {
             leases[slot][0] = NoSymbol;
             writeLeases(dpy);
-            mapped = code;
+            *mapped = code;
+            result = KEY_OK;
           }
           XkbFreeKeyboard(installed, XkbAllComponentsMask, True);
         }
@@ -181,8 +181,7 @@ static KeyCode mapKey(Display *dpy, KeySym symbol) {
   }
   XUngrabServer(dpy);
   XSync(dpy, False);
-  if (!mapped) scratchRejection = tried ? "scratch keycode remap failed" : "no free scratch keycode";
-  return mapped;
+  return result;
 }
 
 void scratchClose(Display *dpy) {
@@ -301,22 +300,18 @@ static Bool waitForPong(Display *dpy, Window window, unsigned long serial) {
   return received;
 }
 
-static Bool checkedRoundTrip(Display *dpy, Window target) {
-  if (target == unresponsive && nowMs() < retryAt) {
-    scratchRejection = "focused client timed out on an earlier key";
-    return False;
-  }
+static KeyResult checkedRoundTrip(Display *dpy, Window target) {
+  if (target == unresponsive && nowMs() < retryAt) return KEY_PING_COOLDOWN;
   XSelectInput(dpy, DefaultRootWindow(dpy), SubstructureNotifyMask);
   unsigned long serial = sendPing(dpy, target);
   XFlush(dpy);
   if (!waitForPong(dpy, target, serial)) {
     unresponsive = target;
     retryAt = nowMs() + PING_RETRY_MS;
-    scratchRejection = "focused client did not answer ping";
-    return False;
+    return KEY_PING_TIMEOUT;
   }
   if (unresponsive == target) unresponsive = None;
-  return True;
+  return KEY_OK;
 }
 
 static int slotFor(KeyCode code) {
@@ -324,37 +319,32 @@ static int slotFor(KeyCode code) {
   return -1;
 }
 
-KeyCode scratchResolve(Display *dpy, KeySym symbol, KeyCode layoutCode, Window *expectedFocus) {
-  *expectedFocus = None;
+KeyResult scratchResolve(Display *dpy, KeySym symbol, KeyCode layoutCode, ScratchKey *key) {
+  *key = (ScratchKey){.code = layoutCode};
   if (layoutCode) {
     int slot = slotFor(layoutCode);
-    if (slot < 0) return layoutCode;
+    if (slot < 0) return KEY_OK;
     readLeases(dpy);
-    if (!matchesLease(slot, symbol)) return layoutCode;
+    if (!matchesLease(slot, symbol)) return KEY_OK;
     XkbDescPtr xkb = XkbGetMap(dpy, XkbAllClientInfoMask, XkbUseCoreKbd);
     Bool owned = xkb && owns(xkb, slot);
     if (xkb) XkbFreeKeyboard(xkb, XkbAllComponentsMask, True);
-    if (!owned) return layoutCode;
+    if (!owned) return KEY_OK;
   }
-  *expectedFocus = focusWindow(dpy);
-  if (!*expectedFocus) {
-    scratchRejection = "no focus window";
-    return 0;
-  }
-  Window target = pingTarget(dpy, *expectedFocus);
+  key->leased = True;
+  key->focus = focusWindow(dpy);
+  if (!key->focus) return KEY_NO_FOCUS;
+  Window target = pingTarget(dpy, key->focus);
+  KeyResult result;
   // Drain older keys before recycling. Also fence cache hits: the prior
   // attempt may have timed out, or this client may just have taken focus.
-  if (target && !checkedRoundTrip(dpy, target)) return 0;
-  if (layoutCode) return layoutCode;
-  KeyCode code = mapKey(dpy, symbol);
-  if (!code) return 0;
-  if (target) {
-    if (!checkedRoundTrip(dpy, target)) return 0;
-  } else {
-    // Other X clients need not implement EWMH ping; retain best-effort input.
-    usleep(20000);
-  }
-  return code;
+  if (target && (result = checkedRoundTrip(dpy, target)) != KEY_OK) return result;
+  if (layoutCode) return KEY_OK;
+  if ((result = mapKey(dpy, symbol, &key->code)) != KEY_OK) return result;
+  if (target) return checkedRoundTrip(dpy, target);
+  // Other X clients need not implement EWMH ping; retain best-effort input.
+  usleep(20000);
+  return KEY_OK;
 }
 
 static void clearHold(Display *dpy, int slot) {
@@ -385,30 +375,21 @@ static Bool capsLockFolds(Display *dpy, KeySym sym) {
 
 // Called with the server grabbed: the slot and focus cannot be reassigned by
 // another client between validation and the XTest request.
-static Bool pressSlot(Display *dpy, size_t slot, KeySym sym, Window expectedFocus) {
+static KeyResult pressSlot(Display *dpy, size_t slot, KeySym sym, const ScratchKey *key) {
   KeyCode code = codes[slot];
-  if (expectedFocus && focusWindow(dpy) != expectedFocus) {
-    scratchRejection = "focus changed before delivery";
-    return False;
-  }
+  if (key->leased && focusWindow(dpy) != key->focus) return KEY_FOCUS_CHANGED;
   readLeases(dpy);
   XkbDescPtr map = XkbGetMap(dpy, XkbAllClientInfoMask, XkbUseCoreKbd);
-  if (!map) return False;
+  if (!map) return KEY_REQUEST_FAILED;
   Bool owned = owns(map, slot);
   Bool valid = translatesTo(dpy, map, code, sym);
   XkbFreeKeyboard(map, XkbAllComponentsMask, True);
-  if (!valid || owned != (expectedFocus != None)) {
-    scratchRejection = "keyboard map changed before delivery";
-    return False;
-  }
-  if (!owned) return XTestFakeKeyEvent(dpy, code, True, CurrentTime);
+  if (!valid || owned != key->leased) return KEY_MAP_CHANGED;
+  if (!owned) return XTestFakeKeyEvent(dpy, code, True, CurrentTime) ? KEY_OK : KEY_REQUEST_FAILED;
 
   char keys[32];
   XQueryKeymap(dpy, keys);
-  if (isPressed(keys, code) || XGetSelectionOwner(dpy, held[slot]) != None) {
-    scratchRejection = "scratch keycode already down";
-    return False;
-  }
+  if (isPressed(keys, code) || XGetSelectionOwner(dpy, held[slot]) != None) return KEY_ALREADY_DOWN;
   Window root = DefaultRootWindow(dpy);
   unsigned long val = sym;
   XSetSelectionOwner(dpy, held[slot], root, CurrentTime);
@@ -419,25 +400,30 @@ static Bool pressSlot(Display *dpy, size_t slot, KeySym sym, Window expectedFocu
   if (unlock) XkbLockModifiers(dpy, XkbUseCoreKbd, LockMask, LockMask);
   if (!sent) {
     clearHold(dpy, slot);
-    return False;
+    return KEY_REQUEST_FAILED;
   }
   heldSyms[slot] = sym;
-  return True;
+  return KEY_OK;
 }
 
-Bool scratchKeyEvent(Display *dpy, KeySym sym, KeyCode code, Bool down, Window expectedFocus) {
-  int slot = slotFor(code);
-  if (slot < 0 || (!down && heldSyms[slot] != sym))
-    return XTestFakeKeyEvent(dpy, code, down, CurrentTime);
+KeyResult scratchPress(Display *dpy, KeySym sym, const ScratchKey *key) {
+  int slot = slotFor(key->code);
+  if (slot < 0) return XTestFakeKeyEvent(dpy, key->code, True, CurrentTime) ? KEY_OK : KEY_REQUEST_FAILED;
 
   XGrabServer(dpy);
-  Bool sent;
-  if (down) {
-    sent = pressSlot(dpy, slot, sym, expectedFocus);
-  } else {
-    sent = XTestFakeKeyEvent(dpy, code, False, CurrentTime);
-    if (sent) clearHold(dpy, slot);
-  }
+  KeyResult result = pressSlot(dpy, slot, sym, key);
+  XUngrabServer(dpy);
+  XFlush(dpy);
+  return result;
+}
+
+Bool scratchRelease(Display *dpy, KeySym sym, KeyCode code) {
+  int slot = slotFor(code);
+  if (slot < 0 || heldSyms[slot] != sym) return XTestFakeKeyEvent(dpy, code, False, CurrentTime);
+
+  XGrabServer(dpy);
+  Bool sent = XTestFakeKeyEvent(dpy, code, False, CurrentTime);
+  if (sent) clearHold(dpy, slot);
   XUngrabServer(dpy);
   XFlush(dpy);
   return sent;

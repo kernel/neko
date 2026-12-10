@@ -15,6 +15,9 @@ static int XEventError(Display *display, XErrorEvent *event) {
 }
 
 void XSetupErrorHandler() {
+  // Has to be the first Xlib call, and libX11 before 1.8 does not make it
+  // itself: XEventLoop drives a second connection from another goroutine.
+  XInitThreads();
   XSetErrorHandler(XEventError);
 }
 
