@@ -14,6 +14,9 @@ import (
 // if some unexpected websocket disconnect happens
 const WS_DELAYED_DURATION = 5 * time.Second
 
+// Consecutive rejected keys from one IME commit need only one warning.
+const keyWarningQuietPeriod = time.Second
+
 type SessionCtx struct {
 	id      string
 	token   string
@@ -22,8 +25,10 @@ type SessionCtx struct {
 	profile types.MemberProfile
 	state   types.SessionState
 
-	websocketPeer types.WebSocketPeer
-	websocketMu   sync.Mutex
+	websocketPeer  types.WebSocketPeer
+	websocketMu    sync.Mutex
+	keyWarningPeer types.WebSocketPeer
+	lastRejected   time.Time
 
 	// websocket delayed set connected events
 	wsDelayedMu    sync.Mutex
@@ -112,6 +117,10 @@ func (session *SessionCtx) SetCursor(cursor types.Cursor) {
 func (session *SessionCtx) ConnectWebSocketPeer(websocketPeer types.WebSocketPeer) {
 	session.websocketMu.Lock()
 	isCurrentPeer := websocketPeer == session.websocketPeer
+	if !isCurrentPeer {
+		session.keyWarningPeer = nil
+		session.lastRejected = time.Time{}
+	}
 	session.websocketPeer, websocketPeer = websocketPeer, session.websocketPeer
 	session.websocketMu.Unlock()
 
@@ -230,6 +239,31 @@ func (session *SessionCtx) DestroyWebSocketPeer(reason string) {
 
 	// destroy it afterwards
 	peer.Destroy(reason)
+}
+
+// NotifyKeyRejected never waits for the socket on the ordered input path.
+func (session *SessionCtx) NotifyKeyRejected() {
+	session.websocketMu.Lock()
+	defer session.websocketMu.Unlock()
+	peer := session.websocketPeer
+	if peer == nil {
+		return
+	}
+	now := time.Now()
+	quiet := now.Sub(session.lastRejected) >= keyWarningQuietPeriod
+	session.lastRejected = now
+	if session.keyWarningPeer != nil || !quiet {
+		return
+	}
+	session.keyWarningPeer = peer
+	go func() {
+		peer.Send(event.CONTROL_KEY_REJECTED, nil)
+		session.websocketMu.Lock()
+		if session.keyWarningPeer == peer {
+			session.keyWarningPeer = nil
+		}
+		session.websocketMu.Unlock()
+	}()
 }
 
 // Send event to websocket peer.

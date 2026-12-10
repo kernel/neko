@@ -54,12 +54,12 @@ func New(config *config.Desktop) *DesktopManagerCtx {
 }
 
 func (manager *DesktopManagerCtx) Start() {
+	// X11 can throw errors below, and the default error handler exits
+	xevent.SetupErrorHandler()
+
 	if xorg.DisplayOpen(manager.config.Display) {
 		manager.logger.Panic().Str("display", manager.config.Display).Msg("unable to open display")
 	}
-
-	// X11 can throw errors below, and the default error handler exits
-	xevent.SetupErrorHandler()
 
 	xorg.GetScreenConfigurations()
 

@@ -141,7 +141,11 @@ func (h *MessageHandlerCtx) controlKeyPress(session types.Session, payload *mess
 		return err
 	}
 
-	return h.desktop.KeyPress(payload.Keysym)
+	err := h.desktop.KeyPress(payload.Keysym)
+	if errors.Is(err, types.ErrKeyNotSent) {
+		session.NotifyKeyRejected()
+	}
+	return err
 }
 
 func (h *MessageHandlerCtx) controlKeyDown(session types.Session, payload *message.ControlKey) error {
@@ -153,7 +157,11 @@ func (h *MessageHandlerCtx) controlKeyDown(session types.Session, payload *messa
 		return err
 	}
 
-	return h.desktop.KeyDown(payload.Keysym)
+	err := h.desktop.KeyDown(payload.Keysym)
+	if errors.Is(err, types.ErrKeyNotSent) {
+		session.NotifyKeyRejected()
+	}
+	return err
 }
 
 func (h *MessageHandlerCtx) controlKeyUp(session types.Session, payload *message.ControlKey) error {

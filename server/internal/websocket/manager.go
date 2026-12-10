@@ -31,6 +31,10 @@ const maxPayloadLogLength = 10_000
 var nologEvents = []string{
 	// don't log twice
 	event.SYSTEM_LOGS,
+	// Keyboard payloads contain the typed characters.
+	event.CONTROL_KEYPRESS,
+	event.CONTROL_KEYDOWN,
+	event.CONTROL_KEYUP,
 	// don't log heartbeats
 	// event.CLIENT_HEARTBEAT,
 	// event.SYSTEM_PONG,

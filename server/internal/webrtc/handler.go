@@ -3,6 +3,7 @@ package webrtc
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"math"
 	"time"
 
@@ -129,11 +130,7 @@ func (manager *WebRTCManagerCtx) handle(
 			return err
 		}
 
-		if err := manager.desktop.KeyDown(payload.Key); err != nil {
-			logger.Warn().Err(err).Uint32("key", payload.Key).Msg("key down failed")
-		} else {
-			logger.Trace().Uint32("key", payload.Key).Msg("key down")
-		}
+		manager.keyDown(logger, session, payload.Key)
 	case payload.OP_KEY_UP:
 		payload := &payload.Key{}
 		if err := binary.Read(buffer, binary.BigEndian, payload); err != nil {
@@ -141,9 +138,9 @@ func (manager *WebRTCManagerCtx) handle(
 		}
 
 		if err := manager.desktop.KeyUp(payload.Key); err != nil {
-			logger.Warn().Err(err).Uint32("key", payload.Key).Msg("key up failed")
+			logger.Warn().Err(err).Msg("key up failed")
 		} else {
-			logger.Trace().Uint32("key", payload.Key).Msg("key up")
+			logger.Trace().Msg("key up")
 		}
 	case payload.OP_BTN_DOWN:
 		payload := &payload.Key{}
@@ -203,4 +200,15 @@ func (manager *WebRTCManagerCtx) handle(
 	}
 
 	return nil
+}
+
+func (manager *WebRTCManagerCtx) keyDown(logger zerolog.Logger, session types.Session, key uint32) {
+	if err := manager.desktop.KeyDown(key); err != nil {
+		if errors.Is(err, types.ErrKeyNotSent) {
+			session.NotifyKeyRejected()
+		}
+		logger.Warn().Err(err).Msg("key down failed")
+		return
+	}
+	logger.Trace().Msg("key down")
 }

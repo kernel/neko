@@ -119,13 +119,7 @@ func (manager *WebRTCManagerCtx) handleLegacy(
 
 			logger.Trace().Msgf("button down %d", payload.Key)
 		} else {
-			err := manager.desktop.KeyDown(uint32(payload.Key))
-			if err != nil {
-				logger.Warn().Err(err).Msg("key down failed")
-				return nil
-			}
-
-			logger.Trace().Msgf("key down %d", payload.Key)
+			manager.keyDown(logger, session, uint32(payload.Key))
 		}
 	case OP_KEY_UP:
 		payload := &PayloadKey{}
@@ -149,7 +143,7 @@ func (manager *WebRTCManagerCtx) handleLegacy(
 				return nil
 			}
 
-			logger.Trace().Msgf("key up %d", payload.Key)
+			logger.Trace().Msg("key up")
 		}
 	case OP_KEY_CLK:
 		// unused

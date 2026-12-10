@@ -81,6 +81,7 @@ type Session interface {
 	ConnectWebSocketPeer(websocketPeer WebSocketPeer)
 	DisconnectWebSocketPeer(websocketPeer WebSocketPeer, delayed bool)
 	DestroyWebSocketPeer(reason string)
+	NotifyKeyRejected()
 	Send(event string, payload any)
 
 	// webrtc

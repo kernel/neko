@@ -106,7 +106,8 @@ func TestDestroyClosesPipelineFiles(t *testing.T) {
 	}
 
 	runPipeline := func() {
-		p, err := CreatePipeline("fakesrc num-buffers=1 ! fakesink")
+		// Keep the fixture out of async preroll when it is immediately destroyed.
+		p, err := CreatePipeline("fakesrc is-live=true ! fakesink async=false")
 		if err != nil {
 			t.Fatalf("CreatePipeline() error = %v", err)
 		}

@@ -13,6 +13,8 @@
 // for computing xrandr modelines at runtime
 #include <libxcvt/libxcvt.h>
 
+#include "scratch.h"
+
 extern void goCreateScreenSize(int index, int width, int height, int mwidth, int mheight);
 extern void goSetScreenRates(int index, int rate_index, short rate);
 
@@ -25,16 +27,9 @@ void XCursorPosition(int *x, int *y);
 void XScroll(int deltaX, int deltaY);
 void XButton(unsigned int button, int down);
 
-typedef struct xkeyentry_t {
-  KeySym keysym;
-  KeyCode keycode;
-  struct xkeyentry_t *next;
-} xkeyentry_t;
-
-static void XKeyEntryAdd(KeySym keysym, KeyCode keycode);
-static KeyCode XKeyEntryGet(KeySym keysym);
 static KeyCode XkbKeysymToKeycode(Display *dpy, KeySym keysym);
-void XKey(KeySym keysym, int down);
+KeyResult XKeyDown(KeySym keysym, KeyCode *code);
+void XKeyUp(KeySym keysym, KeyCode code);
 
 Status XSetScreenConfiguration(int width, int height, short rate);
 void XGetScreenConfiguration(int *width, int *height, short *rate);
